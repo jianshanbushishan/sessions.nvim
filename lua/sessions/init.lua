@@ -1,110 +1,59 @@
 local levels = vim.log.levels
 
-local M = {
-  save_path = vim.fn.stdpath("data") .. "/sessions/",
-  cur_session = nil,
-  session_name = "",
-  plugin = "Session.nvim",
-}
+local commands = require("sessions.commands")
+local project = require("sessions.project")
+local state = require("sessions.state")
+local storage = require("sessions.storage")
+local utils = require("sessions.utils")
 
-M.get_path = function(name)
-  return M.save_path .. name .. ".vim"
+local M = {}
+
+local function write_session()
+  return storage:write_current_session()
 end
 
-M.get_shada_path = function(name)
-  return vim.fn.stdpath("data") .. "/shada/" .. name .. ".shada"
-end
-
-M.write_session = function()
-  vim.uv.fs_mkdir(M.save_path, 493) -- 493对应于8进制的755
-  vim.cmd(string.format("mksession! %s", M.cur_session))
-  vim.cmd(string.format("wshada! %s", M.get_shada_path(M.session_name)))
-  vim.opt.shada = ""
-end
-
-local set_autocmd = function()
-  local augroup = vim.api.nvim_create_augroup("sessions.nvim", {})
+local function set_autocmd()
+  vim.api.nvim_clear_autocmds({ group = state.session_group })
   vim.api.nvim_create_autocmd("VimLeavePre", {
-    group = augroup,
-    pattern = "*",
-    callback = M.write_session,
+    group = state.session_group,
+    callback = write_session,
   })
 end
 
-M.save = function(name)
+local function do_project_script(is_enter)
+  if is_enter then
+    project:enter(storage:get_workdir(state.session_name))
+    return
+  end
+
+  project:leave()
+end
+
+local function save(name)
   if name == nil then
-    if M.cur_session == nil then
-      vim.notify("sessions.nvim: you must specify a session name.", levels.WARN, { title = M.plugin })
+    if state.cur_session == nil then
+      utils:notify("sessions.nvim: you must specify a session name.", levels.WARN)
       return false
     end
   else
-    M.session_name = name
-    M.cur_session = M.get_path(name)
+    state.session_name = name
+    state.cur_session = storage:get_path(name)
   end
 
   set_autocmd()
-  M.write_session()
-  return true
+  return write_session()
 end
 
-M.load = function(name)
-  local path = M.get_path(name)
-  if not path or vim.fn.filereadable(path) == 0 then
-    vim.notify(string.format("sessions.nvim: file '%s' does not exist.", path), levels.WARN, { title = M.plugin })
-    return false
-  end
-
-  if M.cur_session ~= nil then
-    if M.cur_session == path then
-      return
-    end
-
-    M.save()
-
-    M.do_project_script(false)
-    vim.cmd("clearjumps")
-    vim.cmd("silent! %bd!")
-  end
-
-  vim.defer_fn(function()
-    M.doload(path, name)
-  end, 20)
-
-  return true
-end
-
-M.do_project_script = function(is_enter)
-  if is_enter then
-    local workdir = M.get_workdir(M.session_name)
-    workdir = vim.fs.normalize(workdir)
-    local project_settings = workdir .. "/project.lua"
-
-    if vim.fn.filereadable(project_settings) ~= 0 then
-      local m = dofile(project_settings)
-      if m == nil then
-        return
-      end
-
-      m.enter()
-      vim.g.session_settings = m
-    end
-  else
-    if vim.g.session_settings ~= nil then
-      vim.g.session_settings.exit()
-      vim.g.session_settings = nil
-    end
-  end
-end
-
-M.doload = function(path, name)
-  M.cur_session = path
-  M.session_name = name
+local function doload(path, name)
+  state.cur_session = path
+  state.session_name = name
   vim.opt.shada = "'50,<50,s100,:20,/30"
 
-  M.do_project_script(true)
+  do_project_script(true)
 
-  vim.cmd(string.format("silent! source %s", M.cur_session))
-  local shada_path = M.get_shada_path(M.session_name)
+  vim.cmd("silent! source " .. utils:escape(state.cur_session))
+
+  local shada_path = storage:get_shada_path(state.session_name)
   if vim.fn.filereadable(shada_path) > 0 then
     vim.cmd("delmarks A-Z")
     vim.fn.histdel(":")
@@ -112,97 +61,97 @@ M.doload = function(path, name)
     vim.fn.histdel("=")
     vim.fn.histdel("@")
     vim.fn.histdel(">")
-    vim.cmd(string.format("rshada! %s", shada_path))
+    vim.cmd("rshada! " .. utils:escape(shada_path))
   end
+
   set_autocmd()
-
-  vim.notify(string.format("load session '" .. name .. "' ok!"), levels.INFO, { title = M.plugin })
+  utils:notify(("load session '%s' ok!"):format(name), levels.INFO)
 end
 
-M.loadlast = function()
-  if M.cur_session ~= nil then
-    vim.notify(string.format("sessions.nvim: you are working in a session yet."), levels.WARN, { title = M.plugin })
-    return
+local function load(name)
+  local path = storage:get_path(name)
+  if vim.fn.filereadable(path) == 0 then
+    utils:notify(("sessions.nvim: file '%s' does not exist."):format(path), levels.WARN)
+    return false
   end
 
-  local latest_session = { session = nil, last_edited = 0, name = "" }
-
-  for _, filename in ipairs(vim.fn.readdir(M.save_path)) do
-    local session = M.save_path .. filename
-    local last_edited = vim.fn.getftime(session)
-
-    if last_edited > latest_session.last_edited then
-      latest_session.session = session
-      latest_session.name = filename:match("(%w+).vim")
-      latest_session.last_edited = last_edited
+  if state.cur_session ~= nil then
+    if state.cur_session == path then
+      return true
     end
+
+    save()
+    do_project_script(false)
+    vim.cmd("clearjumps")
+    vim.cmd("silent! %bd!")
   end
 
-  if latest_session.session == nil then
-    vim.notify(string.format("sessions.nvim: no session saved."), levels.WARN, { title = M.plugin })
-    return
-  end
+  vim.defer_fn(function()
+    doload(path, name)
+  end, 20)
 
-  M.doload(latest_session.session, latest_session.name)
+  return true
 end
 
-M.get_workdir = function(name)
-  local path = M.get_path(name)
-  local f = io.open(path, "r")
-  if f == nil then
-    return ""
+local function loadlast()
+  if state.cur_session ~= nil then
+    utils:notify("sessions.nvim: you are working in a session yet.", levels.WARN)
+    return false
   end
 
-  local ret = ""
-  for line in f:lines("*l") do
-    if line then
-      local dir = line:match("cd%s+(.*)")
-      if dir ~= nil then
-        ret = dir
-        break
-      end
+  local sessions = storage:list_sessions()
+  local latest_session = sessions[1]
+  if latest_session == nil then
+    utils:notify("sessions.nvim: no session saved.", levels.WARN)
+    return false
+  end
+
+  doload(latest_session.path, latest_session.name)
+  return true
+end
+
+local function loadlist()
+  local sessions = storage:list_sessions()
+  if vim.tbl_isempty(sessions) then
+    utils:notify("sessions.nvim: no session saved.", levels.WARN)
+    return false
+  end
+
+  local max_name_len = 0
+  local names = vim.tbl_map(function(session)
+    if #session.name > max_name_len then
+      max_name_len = #session.name
     end
-  end
+    return session.name
+  end, sessions)
 
-  io.close(f)
-  return ret
-end
-
-M.loadlist = function()
-  local names = {}
   local workdirs = {}
-  local maxNameLen = 0
-  for _, path in ipairs(vim.fn.readdir(M.save_path)) do
-    local name = vim.fn.fnamemodify(path, ":t:r")
-    local workdir = M.get_workdir(name)
-    table.insert(names, name)
-    workdirs[name] = workdir
-    if #name > maxNameLen then
-      maxNameLen = #name
-    end
+  for _, session in ipairs(sessions) do
+    workdirs[session.name] = session.workdir
   end
 
   vim.ui.select(names, {
     prompt = "select your session:",
     format_item = function(item)
-      local n = maxNameLen - #item
-      local blanks = string.rep(" ", n)
-      return string.format("%s%s\t\t\t\t%s", item, blanks, workdirs[item])
+      local blanks = string.rep(" ", max_name_len - #item)
+      return ("%s%s\t\t\t\t%s"):format(item, blanks, workdirs[item])
     end,
   }, function(choice)
     if choice ~= nil and choice ~= "" then
-      M.load(choice)
+      load(choice)
     end
   end)
+
+  return true
 end
 
-M.setup = function()
-  vim.cmd([[
-    command! -nargs=? SessionsSave lua require("sessions").save(<f-args>)
-    command! -nargs=0 SessionsLoadLast lua require("sessions").loadlast()
-    command! -nargs=0 SessionsLoadList lua require("sessions").loadlist()
-    command! -nargs=1 SessionsLoad lua require("sessions").load(<f-args>)
-    ]])
+function M.setup()
+  commands:setup({
+    save = save,
+    load = load,
+    loadlast = loadlast,
+    loadlist = loadlist,
+  })
 end
 
 return M
