@@ -2,14 +2,31 @@ local levels = vim.log.levels
 
 local commands = require("sessions.commands")
 local project = require("sessions.project")
+local picker = require("sessions.select")
 local state = require("sessions.state")
 local storage = require("sessions.storage")
 local utils = require("sessions.utils")
 
 local M = {}
+local defaults = {
+  select = {
+    max_height = 10,
+  },
+}
 
 local function write_session()
   return storage:write_current_session()
+end
+
+local function select_session(names, max_name_len, workdirs, on_choice)
+  local select_config = state.config.select or {}
+
+  picker.open(names, {
+    prompt = "select your session",
+    max_height = select_config.max_height,
+    max_name_len = max_name_len,
+    workdirs = workdirs,
+  }, on_choice)
 end
 
 local function set_autocmd()
@@ -130,13 +147,7 @@ local function loadlist()
     workdirs[session.name] = session.workdir
   end
 
-  vim.ui.select(names, {
-    prompt = "select your session:",
-    format_item = function(item)
-      local blanks = string.rep(" ", max_name_len - #item)
-      return ("%s%s\t\t\t\t%s"):format(item, blanks, workdirs[item])
-    end,
-  }, function(choice)
+  select_session(names, max_name_len, workdirs, function(choice)
     if choice ~= nil and choice ~= "" then
       load(choice)
     end
@@ -145,7 +156,8 @@ local function loadlist()
   return true
 end
 
-function M.setup()
+function M.setup(opts)
+  state.config = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
   commands:setup({
     save = save,
     load = load,

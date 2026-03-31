@@ -2,16 +2,19 @@
 
 一个简单的 Neovim 会话管理插件，用来保存、加载和切换 session。
 
-它会同时保存：
-- `:mksession` 生成的 session 文件
-- 对应的 `shada` 文件，用于恢复 marks、历史记录等状态
+它会同时保存两类内容：
 
-当前版本提供的能力很直接：
+- `:mksession` 生成的 session 文件
+- 对应的 `shada` 文件，用于恢复 marks、命令历史、搜索历史等状态
+
+当前实现提供这些能力：
+
 - 按名称保存 session
 - 按名称加载 session
 - 加载最近一次保存的 session
-- 列出所有 session 并通过 `vim.ui.select` 选择加载
-- 在进入/离开 session 时执行项目级 `project.lua`
+- 列出所有 session，并在内置浮窗里筛选和选择
+- 切换 session 时自动保存当前 session
+- 进入和离开 session 时执行项目级 `project.lua`
 
 ## 安装
 
@@ -32,6 +35,23 @@
 require("sessions").setup()
 ```
 
+## 配置
+
+当前版本对外暴露的入口只有 `setup()`，并支持传入配置表。
+
+目前实际生效的配置项：
+
+```lua
+require("sessions").setup({
+  select = {
+    max_height = 10,
+  },
+})
+```
+
+- `select.max_height`
+  控制 `:SessionsLoadList` 内置选择浮窗的最大显示行数。
+
 ## 命令
 
 插件会注册以下用户命令：
@@ -44,10 +64,28 @@ require("sessions").setup()
   加载指定名称的 session。
 
 - `:SessionsLoadLast`
-  加载最近一次保存的 session。
+  按最后修改时间加载最近一次保存的 session。
 
 - `:SessionsLoadList`
-  列出所有已保存的 session，并通过选择器加载。
+  列出所有已保存的 session，并通过内置浮窗选择器加载。
+
+## 内置选择器
+
+`:SessionsLoadList` 使用插件内置浮窗，而不是 `vim.ui.select()`。
+
+选择器会展示：
+
+- session 名称
+- session 对应的工作目录
+
+支持的交互方式：
+
+- 直接输入关键字过滤，按 session 名或工作目录匹配
+- `<CR>` 确认当前选中项
+- `<Esc>` 或 `<C-c>` 取消
+- `<Up>` / `<Down>`、`<C-k>` / `<C-j>`、`<Tab>` / `<S-Tab>` 切换选项
+- 在结果列表窗口里用 `j` / `k` 移动
+- 在结果列表窗口里按 `/` 或 `i` 回到输入框
 
 ## 存储位置
 
@@ -65,9 +103,10 @@ require("sessions").setup()
 
 ## 项目钩子
 
-插件支持在 session 对应的工作目录下读取 `project.lua`。
+插件支持在 session 对应工作目录下读取 `project.lua`。
 
-当 session 被加载时：
+加载 session 时：
+
 - 如果工作目录里存在 `project.lua`，会执行它
 - 如果该文件返回一个 table，并提供 `enter()`，会在进入 session 时调用
 - 如果提供 `exit()`，会在离开当前 session 时调用
@@ -108,8 +147,17 @@ return {
 :SessionsLoadLast
 ```
 
-## 说明
+也可以列出所有 session 再筛选：
 
-- 插件本身只对外暴露 `setup()`。
-- session 切换时会先保存当前 session，再加载新的 session。
-- 读取 `project.lua`、执行 `enter()` / `exit()` 时做了错误保护，出错会通过 `vim.notify` 提示。
+```vim
+:SessionsLoadList
+```
+
+## 行为说明
+
+- 插件会在 `VimLeavePre` 自动保存当前 session。
+- 如果当前已经在某个 session 中，切换到另一个 session 前会先保存当前 session。
+- 切换 session 时会执行当前项目的 `exit()`，然后清空 jump list 并关闭现有 buffer，再加载新的 session。
+- 加载 session 后，如果对应的 shada 文件存在，会恢复 marks 和历史记录。
+- 如果重复加载当前 session，插件会直接跳过，不重复执行切换。
+- 读取 `project.lua`、执行 `enter()` / `exit()` 时都有错误保护，出错会通过 `vim.notify` 提示。
