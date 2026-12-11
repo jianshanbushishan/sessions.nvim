@@ -1,6 +1,7 @@
 local M = {}
 
-local ns = vim.api.nvim_create_namespace("sessions.nvim.select")
+local ns_list = vim.api.nvim_create_namespace("sessions.nvim.select.list")
+local ns_sel = vim.api.nvim_create_namespace("sessions.nvim.select.selection")
 
 local function display_width(text)
   return vim.fn.strdisplaywidth(text)
@@ -17,9 +18,14 @@ end
 
 local function build_entries(items, workdirs, max_name_len)
   local entries = {}
+  local target_width = max_name_len
 
   for _, item in ipairs(items) do
-    local blanks = string.rep(" ", max_name_len - #item)
+    target_width = math.max(target_width, display_width(item))
+  end
+
+  for _, item in ipairs(items) do
+    local blanks = string.rep(" ", math.max(0, target_width - display_width(item)))
     entries[#entries + 1] = {
       name = item,
       workdir = workdirs[item] or "",
@@ -32,7 +38,11 @@ end
 
 local function filter_entries(entries, query)
   if query == "" then
-    return vim.deepcopy(entries)
+    local copy = {}
+    for i = 1, #entries do
+      copy[i] = entries[i]
+    end
+    return copy
   end
 
   local lowered = query:lower()
@@ -41,7 +51,7 @@ local function filter_entries(entries, query)
   for _, entry in ipairs(entries) do
     local haystack = ("%s %s"):format(entry.name, entry.workdir):lower()
     if haystack:find(lowered, 1, true) ~= nil then
-      filtered[#filtered + 1] = vim.deepcopy(entry)
+      filtered[#filtered + 1] = entry
     end
   end
 
@@ -145,7 +155,8 @@ function M.open(items, opts, on_choice)
 
   local closed = false
   local current_index = 1
-  local filtered = vim.deepcopy(entries)
+  local filtered = filter_entries(entries, "")
+  local rendered_lines = {}
 
   local function focus_prompt()
     if not vim.api.nvim_win_is_valid(prompt_win) then
@@ -195,6 +206,27 @@ function M.open(items, opts, on_choice)
     vim.api.nvim_win_set_cursor(list_win, { line, 0 })
   end
 
+  local function update_selection_highlight()
+    if not vim.api.nvim_buf_is_valid(list_buf) then
+      return
+    end
+
+    vim.api.nvim_buf_clear_namespace(list_buf, ns_sel, 0, -1)
+    if #filtered == 0 then
+      return
+    end
+
+    local row = current_index - 1
+    local line = rendered_lines[current_index] or ""
+    vim.api.nvim_buf_set_extmark(list_buf, ns_sel, row, 0, {
+      end_row = row,
+      end_col = #line,
+      hl_group = "Visual",
+      hl_eol = true,
+      priority = 200,
+    })
+  end
+
   local function render_list()
     local lines = {}
 
@@ -212,29 +244,45 @@ function M.open(items, opts, on_choice)
       lines[index] = ""
     end
 
+    rendered_lines = lines
+
     vim.bo[list_buf].modifiable = true
-    vim.api.nvim_buf_clear_namespace(list_buf, ns, 0, -1)
+    vim.api.nvim_buf_clear_namespace(list_buf, ns_list, 0, -1)
+    vim.api.nvim_buf_clear_namespace(list_buf, ns_sel, 0, -1)
     vim.api.nvim_buf_set_lines(list_buf, 0, -1, false, lines)
     vim.bo[list_buf].modifiable = false
     vim.bo[list_buf].modified = false
 
     if #filtered == 0 then
-      vim.api.nvim_buf_add_highlight(list_buf, ns, "Comment", 0, 0, -1)
+      vim.api.nvim_buf_set_extmark(list_buf, ns_list, 0, 0, {
+        end_row = 0,
+        end_col = #lines[1],
+        hl_group = "Comment",
+      })
       sync_list_view()
       return
     end
 
     for index, entry in ipairs(filtered) do
+      local row = index - 1
       local prefix_len = #tostring(index) + 1
-      vim.api.nvim_buf_add_highlight(list_buf, ns, "Number", index - 1, 0, prefix_len)
+      vim.api.nvim_buf_set_extmark(list_buf, ns_list, row, 0, {
+        end_row = row,
+        end_col = prefix_len,
+        hl_group = "Number",
+      })
 
       if entry.workdir ~= "" then
         local workdir_start = #lines[index] - #entry.workdir
-        vim.api.nvim_buf_add_highlight(list_buf, ns, "Comment", index - 1, workdir_start, -1)
+        vim.api.nvim_buf_set_extmark(list_buf, ns_list, row, workdir_start, {
+          end_row = row,
+          end_col = #lines[index],
+          hl_group = "Comment",
+        })
       end
     end
 
-    vim.api.nvim_buf_add_highlight(list_buf, ns, "Visual", current_index - 1, 0, -1)
+    update_selection_highlight()
     sync_list_view()
   end
 
@@ -256,12 +304,13 @@ function M.open(items, opts, on_choice)
     end
 
     current_index = math.max(1, math.min(current_index + delta, #filtered))
-    render_list()
+    update_selection_highlight()
+    sync_list_view()
   end
 
   local function map_prompt(lhs, rhs)
     vim.keymap.set({ "i", "n" }, lhs, rhs, {
-      buffer = prompt_buf,
+      buf = prompt_buf,
       nowait = true,
       silent = true,
     })
@@ -269,7 +318,7 @@ function M.open(items, opts, on_choice)
 
   local function map_list(lhs, rhs)
     vim.keymap.set("n", lhs, rhs, {
-      buffer = list_buf,
+      buf = list_buf,
       nowait = true,
       silent = true,
     })
@@ -324,7 +373,7 @@ function M.open(items, opts, on_choice)
   map_list("i", focus_prompt)
 
   vim.api.nvim_create_autocmd({ "TextChangedI", "TextChanged" }, {
-    buffer = prompt_buf,
+    buf = prompt_buf,
     callback = refresh,
   })
 

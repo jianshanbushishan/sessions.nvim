@@ -14,8 +14,8 @@ local defaults = {
   },
 }
 
-local function write_session()
-  return storage:write_current_session()
+local function write_session(opts)
+  return storage:write_current_session(opts)
 end
 
 local function select_session(names, max_name_len, workdirs, on_choice)
@@ -33,7 +33,10 @@ local function set_autocmd()
   vim.api.nvim_clear_autocmds({ group = state.session_group })
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = state.session_group,
-    callback = write_session,
+    callback = function()
+      local is_restart = vim.v.exitreason == "restart"
+      write_session({ clear_shada = not is_restart })
+    end,
   })
 end
 
@@ -58,7 +61,7 @@ local function save(name)
   end
 
   set_autocmd()
-  return write_session()
+  return write_session({ clear_shada = false })
 end
 
 local function doload(path, name)
@@ -155,6 +158,11 @@ local function loadlist()
 
   return true
 end
+
+M.save = save
+M.load = load
+M.loadlast = loadlast
+M.loadlist = loadlist
 
 function M.setup(opts)
   state.config = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
